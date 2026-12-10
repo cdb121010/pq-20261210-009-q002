@@ -17,12 +17,14 @@ module row_segments #(
     input wire [XW:0] row_low_clip,
     input wire [XW:0] row_high_clip,
     input wire row_last,
+    input wire [15:0] row_generation,
     output reg seg_valid,
     input wire seg_ready,
     output reg [XW-1:0] seg_left,
     output reg [XW-1:0] seg_right,
     output reg [YW-1:0] seg_row,
     output reg [XW:0] seg_ink,
+    output reg [15:0] seg_generation,
     output reg row_done_valid,
     input wire row_done_ready,
     output reg [YW-1:0] done_row,
@@ -31,6 +33,7 @@ module row_segments #(
     output reg [XW:0] done_high_clip,
     output reg [XW:0] done_segments,
     output reg done_last,
+    output reg [15:0] done_generation,
     output wire busy
 );
     localparam IDLE=0, SCAN=1, FLUSH=2, AFTER=3, DONE=4;
@@ -39,6 +42,7 @@ module row_segments #(
     reg [XW:0] cursor;
     reg [YW-1:0] row;
     reg last;
+    reg [15:0] gen;
     reg [XW:0] low_clip, high_clip;
     reg [XW:0] count_total;
     reg [XW:0] count_segments;
@@ -59,6 +63,7 @@ module row_segments #(
                 seg_right <= right;
                 seg_row <= row;
                 seg_ink <= count_ink;
+                seg_generation <= gen;
                 count_segments <= count_segments + 1'b1;
             end
             in_segment <= 0;
@@ -88,6 +93,7 @@ module row_segments #(
             seg_right <= 0;
             seg_row <= 0;
             seg_ink <= 0;
+            seg_generation <= 16'd0;
             row_done_valid <= 0;
             done_row <= 0;
             done_ink <= 0;
@@ -95,6 +101,8 @@ module row_segments #(
             done_high_clip <= 0;
             done_segments <= 0;
             done_last <= 0;
+            done_generation <= 16'd0;
+            gen <= 16'd0;
         end else begin
             if (seg_valid && seg_ready)
                 seg_valid <= 0;
@@ -106,6 +114,7 @@ module row_segments #(
                         last <= row_last;
                         low_clip <= row_low_clip;
                         high_clip <= row_high_clip;
+                        gen <= row_generation;
                         cursor <= 0;
                         count_total <= 0;
                         count_segments <= 0;
@@ -154,6 +163,7 @@ module row_segments #(
                     done_high_clip <= high_clip;
                     done_segments <= count_segments;
                     done_last <= last;
+                    done_generation <= gen;
                     state <= DONE;
                 end
                 DONE: begin

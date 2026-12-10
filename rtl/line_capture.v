@@ -19,6 +19,13 @@ module line_capture #(
     output wire [XW-1:0] cal_col,
     input wire [7:0] cal_dark,
     input wire [7:0] cal_white,
+    input wire        cal_active_bank,
+    input wire [15:0] cal_generation,
+    output reg        row_bank,
+    output wire [YW-1:0] live_row,
+    output reg        row_has_pixels,
+    output wire       boundary_event,
+    output reg [15:0] row_generation,
     output reg row_valid,
     input wire row_ready,
     output reg [COLS-1:0] row_bits,
@@ -48,6 +55,7 @@ module line_capture #(
     wire clipped_high;
     wire [7:0] relative;
     reg [COLS-1:0] next_bits;
+    reg [15:0] row_gen;   // generation tag frozen for the row being received
 
     classifier normalize(
         .raw(pixel), .dark(cal_dark), .white(cal_white),
@@ -57,6 +65,13 @@ module line_capture #(
     );
 
     assign cal_col = x;
+    assign live_row = y;
+    // Combinational view of the successful row-end acceptance: the exact edge
+    // on which row y finishes and the boundary to row y+1 is crossed.
+    wire pixel_fire = pixel_valid && pixel_ready;
+    wire markers_match = (pixel_line_end == expected_line_end) &&
+                         (pixel_page_end == expected_page_end);
+    assign boundary_event = active && pixel_fire && expected_line_end && markers_match;
     assign pixel_ready = active && !row_valid && !cancel;
 
     always @* begin
@@ -86,11 +101,22 @@ module line_capture #(
             error_code <= 0;
             error_col <= 0;
             error_row <= 0;
+            row_bank <= 1'b0;
+            row_gen <= 16'd0;
+            row_generation <= 16'd0;
+            row_has_pixels <= 1'b0;
         end else begin
             error_valid <= 0;
             exhausted <= 0;
-            if (row_valid && row_ready)
+            if (row_valid && row_ready) begin
                 row_valid <= 0;
+                // The completed row has been handed to the segment stage.  Freeze
+                // the calibration context for the next row from the settled
+                // calibration state (a boundary commit at the preceding row-end
+                // edge has already updated the active bank/generation).
+                row_bank <= cal_active_bank;
+                row_gen <= cal_generation;
+            end
             if (cancel) begin
                 active <= 0;
                 row_valid <= 0;
@@ -98,6 +124,7 @@ module line_capture #(
                 x <= 0;
                 low_clip <= 0;
                 high_clip <= 0;
+                row_has_pixels <= 1'b0;
             end else if (start) begin
                 x <= 0;
                 y <= 0;
@@ -109,6 +136,10 @@ module line_capture #(
                 active_threshold <= threshold;
                 active <= 1;
                 row_valid <= 0;
+                row_has_pixels <= 1'b0;
+                // Row 0 freezes the calibration that is active at page start.
+                row_bank <= cal_active_bank;
+                row_gen <= cal_generation;
             end else if (pixel_valid && pixel_ready) begin
                 if (pixel_line_end != expected_line_end || pixel_page_end != expected_page_end) begin
                     active <= 0;
@@ -120,6 +151,7 @@ module line_capture #(
                     row_valid <= 1;
                     row_bits <= next_bits;
                     row_number <= y;
+                    row_generation <= row_gen;
                     row_low_clip <= low_clip + clipped_low;
                     row_high_clip <= high_clip + clipped_high;
                     row_last <= expected_page_end;
@@ -127,6 +159,7 @@ module line_capture #(
                     low_clip <= 0;
                     high_clip <= 0;
                     x <= 0;
+                    row_has_pixels <= 1'b0;
                     if (expected_page_end) begin
                         active <= 0;
                         exhausted <= 1;
@@ -138,6 +171,7 @@ module line_capture #(
                     low_clip <= low_clip + clipped_low;
                     high_clip <= high_clip + clipped_high;
                     x <= x + 1'b1;
+                    row_has_pixels <= 1'b1;
                 end
             end
         end

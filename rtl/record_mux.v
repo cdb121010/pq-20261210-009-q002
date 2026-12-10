@@ -2,6 +2,10 @@
 module record_mux (
     input wire [15:0] page_id,
     input wire [15:0] generation,
+    input wire [15:0] seg_generation,
+    input wire [15:0] line_generation,
+    input wire [15:0] band_gen_first,
+    input wire [3:0] band_gen_span,
     input wire accepting,
     input wire push_ready,
     output reg push,
@@ -55,6 +59,12 @@ module record_mux (
     reg [31:0] body0, body1, body2, body3;
     reg [7:0] kind;
     reg [7:0] flags;
+    reg [15:0] stamp;
+    // Band word 4 extension (reserved bits were zero): bit 7 marks a band that
+    // crosses a calibration boundary and bits [11:8] hold the generation
+    // span (last-first).  With span 0 the word is exactly {20'b0,4'b0,1'b0,
+    // band_lines}, i.e. the legacy band line count.
+    wire band_cross = (band_gen_span != 4'd0);
 
     always @* begin
         push = 0;
@@ -69,9 +79,11 @@ module record_mux (
         body3 = 0;
         kind = 0;
         flags = 0;
+        stamp = generation;
         if (receipt_valid) begin
             kind = receipt_failed ? FAILURE : PAGE;
             flags = receipt_failed ? {4'b0,failure_code} : quality;
+            stamp = generation; // final receipt keeps the page baseline version
             body0 = {pixels,ink};
             body1 = {low_clip,high_clip};
             if (receipt_failed)
@@ -85,18 +97,22 @@ module record_mux (
         end else if (accepting) begin
             if (band_valid) begin
                 kind = BAND;
+                flags = band_cross ? 8'h01 : 8'h00;
+                stamp = band_gen_first;
                 body0 = {3'b0,band_left,3'b0,band_right,2'b0,band_first,2'b0,band_last};
                 body1 = {band_ink,band_segments};
-                body2 = {25'b0,band_lines};
+                body2 = {20'b0,band_gen_span,band_cross,band_lines};
                 push = 1;
                 band_ready = push_ready;
             end else if (seg_valid) begin
                 kind = SEGMENT;
+                stamp = seg_generation;
                 body0 = {3'b0,seg_left,3'b0,seg_right,2'b0,seg_y,2'b0,seg_ink};
                 push = 1;
                 seg_ready = push_ready;
             end else if (line_valid && line_gate) begin
                 kind = LINE;
+                stamp = line_generation;
                 body0 = {2'b0,line_y,2'b0,line_ink,2'b0,line_segments,8'd0};
                 body1 = {10'b0,line_low,10'b0,line_high};
                 push = 1;
@@ -108,7 +124,7 @@ module record_mux (
             body2,
             body1,
             body0,
-            generation,
+            stamp,
             page_id,
             kind,flags,
             select_receipt && !receipt_failed ?

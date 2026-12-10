@@ -14,6 +14,13 @@ module reader_scanner (
     output wire cfg_error,
     output wire cfg_committed,
     output wire [15:0] generation,
+    input wire        cfg_handoff,
+    input wire [5:0]  handoff_row,
+    output wire [1:0] handoff_state,
+    output wire [5:0] handoff_declared,
+    output wire [5:0] handoff_actual,
+    output wire       handoff_error,
+    output wire       handoff_fired,
     input wire page_request,
     output wire page_ready,
     input wire [15:0] page_tag,
@@ -64,6 +71,18 @@ module reader_scanner (
     wire [5:0] capture_row;
     wire [5:0] capture_low, capture_high;
     wire capture_last;
+    wire capture_row_bank;
+    wire [5:0] capture_live_row;
+    wire capture_row_has_pixels;
+    wire capture_boundary;
+    wire [15:0] capture_row_generation;
+    wire cal_active_bank;
+    wire handoff_commit;
+    wire handoff_late;
+    wire [15:0] seg_generation;
+    wire [15:0] done_generation;
+    wire [15:0] band_gen_first;
+    wire [3:0] band_gen_span;
     wire segment_valid, segment_ready;
     wire [4:0] segment_left, segment_right;
     wire [5:0] segment_row, segment_ink;
@@ -117,8 +136,36 @@ module reader_scanner (
         .cfg_complete(cfg_complete),
         .generation(generation),
         .sample_col(cal_col),
+        .sample_row_bank(capture_row_bank),
+        .active_bank(cal_active_bank),
+        .boundary_commit(handoff_commit),
         .dark(dark),
         .white(white)
+    );
+
+    cal_handoff handoff_control(
+        .clk(clk),
+        .rst(rst),
+        .page_start(opened),
+        .arm(cfg_handoff),
+        .arm_row(handoff_row),
+        .page_running(collecting),
+        .page_height(height),
+        .cfg_open(cfg_open),
+        .cfg_complete(cfg_complete),
+        .generation(generation),
+        .live_row(capture_live_row),
+        .row_has_pixels(capture_row_has_pixels),
+        .boundary_event(capture_boundary),
+        .scan_exhausted(capture_exhausted),
+        .cancel(cancel),
+        .boundary_commit(handoff_commit),
+        .state(handoff_state),
+        .declared_row(handoff_declared),
+        .actual_row(handoff_actual),
+        .late_flag(handoff_late),
+        .error_pulse(handoff_error),
+        .fired_pulse(handoff_fired)
     );
 
     page_session session(
@@ -178,6 +225,13 @@ module reader_scanner (
         .cal_col(cal_col),
         .cal_dark(dark),
         .cal_white(white),
+        .cal_active_bank(cal_active_bank),
+        .cal_generation(generation),
+        .row_bank(capture_row_bank),
+        .live_row(capture_live_row),
+        .row_has_pixels(capture_row_has_pixels),
+        .boundary_event(capture_boundary),
+        .row_generation(capture_row_generation),
         .row_valid(capture_valid),
         .row_ready(capture_row_ready),
         .row_bits(capture_bits),
@@ -207,12 +261,14 @@ module reader_scanner (
         .row_low_clip(capture_low),
         .row_high_clip(capture_high),
         .row_last(capture_last),
+        .row_generation(capture_row_generation),
         .seg_valid(segment_valid),
         .seg_ready(segment_ready),
         .seg_left(segment_left),
         .seg_right(segment_right),
         .seg_row(segment_row),
         .seg_ink(segment_ink),
+        .seg_generation(seg_generation),
         .row_done_valid(row_valid),
         .row_done_ready(row_fire),
         .done_row(row_num),
@@ -221,6 +277,7 @@ module reader_scanner (
         .done_high_clip(row_high),
         .done_segments(row_segments_count),
         .done_last(row_last),
+        .done_generation(done_generation),
         .busy(segment_busy)
     );
 
@@ -238,6 +295,7 @@ module reader_scanner (
         .line_ready(row_band_ready),
         .line_number(row_num),
         .line_last(row_last),
+        .line_generation(done_generation),
         .gap_limit(band_gap),
         .band_valid(band_valid),
         .band_ready(band_ready),
@@ -248,6 +306,8 @@ module reader_scanner (
         .band_ink(band_ink),
         .band_segments(band_segments),
         .band_lines(band_lines),
+        .band_gen_first(band_gen_first),
+        .band_gen_span(band_gen_span),
         .finished(groups_finished)
     );
 
@@ -285,6 +345,10 @@ module reader_scanner (
     record_mux records(
         .page_id(id),
         .generation(page_generation),
+        .seg_generation(seg_generation),
+        .line_generation(done_generation),
+        .band_gen_first(band_gen_first),
+        .band_gen_span(band_gen_span),
         .accepting(accepting),
         .push_ready(enqueue_ready),
         .push(enqueue),
@@ -413,6 +477,19 @@ module reader_scanner (
             15: status_data = {segments,bands};
             16: status_data = {15'b0,last_failed,8'b0,quality};
             17: status_data = {3'b0,bbox_left,3'b0,bbox_right,2'b0,bbox_first,2'b0,bbox_last};
+            // 18: row-boundary calibration handoff snapshot (same page, live)
+            //   [31:16] current calibration generation
+            //   [15]    late activation (actual row > declared row)
+            //   [14]    staged table complete right now
+            //   [13:12] handoff state 0 idle/1 pending/2 switched/3 expired
+            //   [11:6]  actual activation row
+            //   [5:0]   declared boundary row
+            18: status_data = {generation, handoff_late, cfg_complete,
+                               handoff_state, handoff_actual, handoff_declared};
+            // 19: scan coordinate: [5:0] live receive row, [15] row has pixels,
+            //     [16] calibration bank frozen for the current row
+            19: status_data = {15'd0, capture_row_bank, capture_row_has_pixels,
+                               9'd0, capture_live_row};
             default: status_data = 0;
         endcase
     end

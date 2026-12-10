@@ -18,11 +18,15 @@ module calibration #(
     output reg cfg_committed,
     output wire cfg_complete,
     output reg [15:0] generation,
-    input wire [XW-1:0] sample_col,
+    input  wire [XW-1:0] sample_col,
+    input  wire        sample_row_bank,
+    output wire        active_bank,
+    input  wire        boundary_commit,
     output wire [7:0] dark,
     output wire [7:0] white
 );
     reg bank;
+    assign active_bank = bank;
     reg initialized;
     reg [COLS-1:0] written;
     reg [7:0] dark0 [0:COLS-1];
@@ -31,8 +35,11 @@ module calibration #(
     reg [7:0] white1 [0:COLS-1];
     wire valid_value = cfg_white >= cfg_dark && cfg_white - cfg_dark >= 8'd16;
     assign cfg_complete = &written;
-    assign dark = !initialized ? 8'd0 : bank ? dark1[sample_col] : dark0[sample_col];
-    assign white = !initialized ? 8'd255 : bank ? white1[sample_col] : white0[sample_col];
+    // The sample path reads the bank frozen for the row currently being
+    // received (sample_row_bank), never the live commit bank: a handoff swap at
+    // a row boundary cannot change the calibration of a partially received row.
+    assign dark = !initialized ? 8'd0 : sample_row_bank ? dark1[sample_col] : dark0[sample_col];
+    assign white = !initialized ? 8'd255 : sample_row_bank ? white1[sample_col] : white0[sample_col];
 
     always @(posedge clk) begin
         if (rst) begin
@@ -75,6 +82,20 @@ module calibration #(
                 end
             end else if (commit_cfg) begin
                 if (!cfg_open || !cfg_complete || page_busy || generation == 16'hffff)
+                    cfg_error <= 1;
+                else begin
+                    bank <= ~bank;
+                    initialized <= 1;
+                    generation <= generation + 1'b1;
+                    cfg_open <= 0;
+                    written <= 0;
+                    cfg_committed <= 1;
+                end
+            end else if (boundary_commit) begin
+                // Deferred commit anchored to a row boundary by cal_handoff.
+                // page_busy is intentionally not checked: the handoff fires
+                // in the middle of a scanning page, exactly at a row edge.
+                if (!cfg_open || !cfg_complete || generation == 16'hffff)
                     cfg_error <= 1;
                 else begin
                     bank <= ~bank;

@@ -16,6 +16,7 @@ module reading_band #(
     output wire line_ready,
     input wire [YW-1:0] line_number,
     input wire line_last,
+    input wire [15:0] line_generation,
     input wire [YW:0] gap_limit,
     output reg band_valid,
     input wire band_ready,
@@ -26,6 +27,8 @@ module reading_band #(
     output reg [15:0] band_ink,
     output reg [15:0] band_segments,
     output reg [YW:0] band_lines,
+    output reg [15:0] band_gen_first,
+    output reg [3:0] band_gen_span,
     output reg finished
 );
     reg row_nonempty;
@@ -41,11 +44,18 @@ module reading_band #(
     reg [15:0] group_ink;
     reg [15:0] group_segments;
     reg [YW:0] group_lines;
+    reg [15:0] group_gen_first;
+    reg [3:0]  group_gen_span;
     reg pending_end;
     reg end_after_band;
     wire [YW:0] distance = {1'b0,line_number} - {1'b0,group_last};
     wire close_on_blank = current && !row_nonempty && (line_last || distance > gap_limit);
     wire close_on_ink = row_nonempty && line_last;
+    // Generations advance monotonically at row boundaries, so the versions
+    // covered by one contiguous band form a range [group_gen_first, last].
+    wire [15:0] gen_delta = line_generation - group_gen_first;
+    wire [3:0]  gen_span_next = (line_generation < group_gen_first) ? 4'd0 :
+                                (gen_delta > 16'd15) ? 4'd15 : gen_delta[3:0];
     assign line_ready = !band_valid && !pending_end;
 
     task emit_current;
@@ -58,6 +68,8 @@ module reading_band #(
             band_ink <= group_ink;
             band_segments <= group_segments;
             band_lines <= group_lines;
+            band_gen_first <= group_gen_first;
+            band_gen_span <= group_gen_span;
             current <= 0;
         end
     endtask
@@ -85,9 +97,13 @@ module reading_band #(
             band_ink <= 0;
             band_segments <= 0;
             band_lines <= 0;
+            band_gen_first <= 16'd0;
+            band_gen_span <= 4'd0;
             finished <= 0;
             pending_end <= 0;
             end_after_band <= 0;
+            group_gen_first <= 16'd0;
+            group_gen_span <= 4'd0;
         end else begin
             finished <= 0;
             if (band_valid && band_ready) begin
@@ -127,6 +143,8 @@ module reading_band #(
                         group_ink <= ink;
                         group_segments <= segments;
                         group_lines <= 1;
+                        group_gen_first <= line_generation;
+                        group_gen_span <= 4'd0;
                     end else begin
                         if (left < group_left)
                             group_left <= left;
@@ -136,6 +154,7 @@ module reading_band #(
                         group_ink <= group_ink + ink;
                         group_segments <= group_segments + segments;
                         group_lines <= group_lines + 1'b1;
+                        group_gen_span <= gen_span_next;
                     end
                     current <= 1;
                     if (close_on_ink)
